@@ -9,16 +9,7 @@ import {
   MasterDapur, 
 } from '../types';
 import { getTodayWIB, getNowWIBISOString } from '../lib/formatters';
-import { 
-  saveOrderToDb, 
-  saveOrdersBatchToDb, 
-  updateOrderInDb, 
-  batchUpdateStatusInDb,
-  deleteOrderFromDb, 
-  deleteOrdersFromDb, 
-  saveTransactionToDb, 
-  deleteTransactionFromDb 
-} from '../lib/supabaseDb';
+import { enqueueSyncJob } from '../lib/syncQueue';
 import { ConfirmDialogState } from './useConfirmDialog';
 
 interface UseOrderOperationsProps {
@@ -94,18 +85,21 @@ export function useOrderOperations({
       })
     );
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showToast('Status diperbarui di lokal HP (mode offline)', 'info');
-      return;
-    }
-
-    const res = await updateOrderInDb(id, {
-      status: nextStatus,
-      paymentStatus: nextPay,
-      deliveryStatus: nextDel,
+    enqueueSyncJob({
+      type: 'update_single',
+      label: 'Update status pesanan',
+      payload: {
+        orderId: id,
+        updates: {
+          status: nextStatus,
+          paymentStatus: nextPay,
+          deliveryStatus: nextDel,
+        },
+      },
     });
-    if (!res.success) {
-      showToast(`Tersimpan di lokal HP (koneksi terputus)`, 'info');
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('Status disimpan di lokal HP (otomatis sync saat online)', 'info');
     }
   }, [setOrders, setInvoices, showToast]);
 
@@ -144,22 +138,24 @@ export function useOrderOperations({
       })
     );
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showToast(`Status pembayaran diperbarui (${paymentStatus}) di lokal HP (offline)`, 'info');
-      return;
-    }
-
-    const res = await updateOrderInDb(id, {
-      paymentStatus,
-      status: newStatus,
+    enqueueSyncJob({
+      type: 'update_single',
+      label: `Pembayaran ${paymentStatus}`,
+      payload: {
+        orderId: id,
+        updates: {
+          paymentStatus,
+          status: newStatus,
+        },
+      },
     });
-    if (!res.success) {
-      setDbError(res.error || 'Gagal update status pembayaran');
-      showToast(`Status pembayaran diperbarui di lokal HP (offline / server belum terjangkau)`, 'info');
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(`Status pembayaran (${paymentStatus}) disimpan lokal — otomatis sync saat online`, 'info');
     } else {
-      showToast(`Status pembayaran berhasil diperbarui (${paymentStatus})`, 'success');
+      showToast(`Status pembayaran diperbarui (${paymentStatus})`, 'success');
     }
-  }, [orders, setOrders, setInvoices, setDbError, showToast]);
+  }, [orders, setOrders, setInvoices, showToast]);
 
   const handleUpdateDeliveryStatus = useCallback(async (id: string, deliveryStatus: DeliveryStatus) => {
     const targetOrder = orders.find((o) => String(o.id) === String(id));
@@ -195,22 +191,24 @@ export function useOrderOperations({
       })
     );
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showToast(`Status pengiriman diperbarui (${deliveryStatus}) di lokal HP (offline)`, 'info');
-      return;
-    }
-
-    const res = await updateOrderInDb(id, {
-      deliveryStatus,
-      status: newStatus,
+    enqueueSyncJob({
+      type: 'update_single',
+      label: `Pengiriman ${deliveryStatus}`,
+      payload: {
+        orderId: id,
+        updates: {
+          deliveryStatus,
+          status: newStatus,
+        },
+      },
     });
-    if (!res.success) {
-      setDbError(res.error || 'Gagal update status pengiriman');
-      showToast(`Status pengiriman diperbarui di lokal HP (offline / server belum terjangkau)`, 'info');
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(`Status pengiriman (${deliveryStatus}) disimpan lokal — otomatis sync saat online`, 'info');
     } else {
-      showToast(`Status pengiriman berhasil diperbarui (${deliveryStatus})`, 'success');
+      showToast(`Status pengiriman diperbarui (${deliveryStatus})`, 'success');
     }
-  }, [orders, setOrders, setInvoices, setDbError, showToast]);
+  }, [orders, setOrders, setInvoices, showToast]);
 
   const handleUpdateGroupPaymentStatus = useCallback(async (groupItems: OrderItem[], paymentStatus: PaymentStatus) => {
     if (!groupItems || groupItems.length === 0) return;
@@ -254,17 +252,24 @@ export function useOrderOperations({
       })
     );
 
-    const res = await batchUpdateStatusInDb(targetIds, {
-      paymentStatus,
-      status: groupStatus,
+    enqueueSyncJob({
+      type: 'batch_status',
+      label: `Pembayaran grup (${paymentStatus})`,
+      payload: {
+        ids: targetIds,
+        updates: {
+          paymentStatus,
+          status: groupStatus,
+        },
+      },
     });
-    if (!res.success) {
-      setDbError(res.error || 'Gagal update pembayaran grup');
-      showToast(`Gagal update grup: ${res.error}`, 'error');
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(`Pembayaran grup (${paymentStatus}) disimpan lokal — otomatis sync saat online`, 'info');
     } else {
-      showToast(`Status pembayaran grup berhasil diperbarui (${paymentStatus})`, 'success');
+      showToast(`Status pembayaran grup diperbarui (${paymentStatus})`, 'success');
     }
-  }, [setOrders, setInvoices, setDbError, showToast]);
+  }, [setOrders, setInvoices, showToast]);
 
   const handleUpdateGroupDeliveryStatus = useCallback(async (groupItems: OrderItem[], deliveryStatus: DeliveryStatus) => {
     if (!groupItems || groupItems.length === 0) return;
@@ -307,17 +312,24 @@ export function useOrderOperations({
       })
     );
 
-    const res = await batchUpdateStatusInDb(targetIds, {
-      deliveryStatus,
-      status: groupStatus,
+    enqueueSyncJob({
+      type: 'batch_status',
+      label: `Pengiriman grup (${deliveryStatus})`,
+      payload: {
+        ids: targetIds,
+        updates: {
+          deliveryStatus,
+          status: groupStatus,
+        },
+      },
     });
-    if (!res.success) {
-      setDbError(res.error || 'Gagal update pengiriman grup');
-      showToast(`Gagal update pengiriman grup: ${res.error}`, 'error');
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(`Pengiriman grup (${deliveryStatus}) disimpan lokal — otomatis sync saat online`, 'info');
     } else {
-      showToast(`Status pengiriman grup berhasil diperbarui (${deliveryStatus})`, 'success');
+      showToast(`Status pengiriman grup diperbarui (${deliveryStatus})`, 'success');
     }
-  }, [setOrders, setInvoices, setDbError, showToast]);
+  }, [setOrders, setInvoices, showToast]);
 
   const handleDuplicateOrder = useCallback(async (itemOrItems: OrderItem | OrderItem[]) => {
     const items = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
@@ -336,22 +348,26 @@ export function useOrderOperations({
 
     setOrders((prev) => [...duplicatedList, ...prev]);
 
-    setIsLoadingDb(true);
-    const res = await saveOrdersBatchToDb(duplicatedList);
-    setIsLoadingDb(false);
+    enqueueSyncJob({
+      type: 'create_batch',
+      label: `Duplikasi ${duplicatedList.length} item`,
+      payload: {
+        items: duplicatedList,
+      },
+    });
 
-    if (res.success) {
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (isOffline) {
+      showToast(`Duplikasi (${duplicatedList.length} item) disimpan lokal — otomatis sync saat online`, 'info');
+    } else {
       showToast(
         duplicatedList.length > 1
-          ? `Seluruh pesanan (${duplicatedList.length} item) berhasil diduplikasi`
-          : 'Pesanan berhasil diduplikasi',
+          ? `Seluruh pesanan (${duplicatedList.length} item) sedang disimpan di server`
+          : 'Pesanan diduplikasi & disimpan di server',
         'success'
       );
-    } else {
-      setDbError(res.error || 'Gagal menyimpan pesanan');
-      showToast(`Pesanan tersimpan lokal. Gagal simpan ke database: ${res.error}`, 'info');
     }
-  }, [setOrders, setIsLoadingDb, showToast, setDbError]);
+  }, [setOrders, showToast]);
 
   const handleToggleBatchStatus = useCallback(async (targetName: string, date: string, targetStatus: 'pending' | 'selesai') => {
     const isDone = targetStatus === 'selesai';
@@ -381,15 +397,22 @@ export function useOrderOperations({
     });
 
     if (affectedIds.length > 0) {
-      const res = await batchUpdateStatusInDb(affectedIds, {
-        status: targetStatus,
-        paymentStatus: nextPay,
-        deliveryStatus: nextDel,
+      enqueueSyncJob({
+        type: 'batch_status',
+        label: `Batch status (${isDone ? 'Selesai' : 'Pending'})`,
+        payload: {
+          ids: affectedIds,
+          updates: {
+            status: targetStatus,
+            paymentStatus: nextPay,
+            deliveryStatus: nextDel,
+          },
+        },
       });
-      if (!res.success) {
-        showToast(`Gagal update status batch: ${res.error}`, 'error');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        showToast('Status batch disimpan lokal — otomatis sync saat online', 'info');
       } else {
-        showToast(`Status berhasil diubah menjadi ${isDone ? 'Selesai (PAID & DONE)' : 'Pending'}`, 'success');
+        showToast(`Status diubah menjadi ${isDone ? 'Selesai (PAID & DONE)' : 'Pending'}`, 'success');
       }
     }
   }, [setOrders, showToast]);
@@ -408,7 +431,6 @@ export function useOrderOperations({
       // Identifikasi item yang dihapus dari batch asal
       const submittedIds = new Set(itemsList.map((it: any) => it.id).filter(Boolean));
       const deletedIds = editingBatchOrders.filter((o) => o.id && !submittedIds.has(o.id)).map((o) => o.id);
-      const deletedOrders = orders.filter((o) => deletedIds.includes(o.id));
 
       // Pisahkan pesanan lama yang diupdate vs pesanan baru yang ditambah
       const existingOrdersToUpdate: OrderItem[] = [];
@@ -465,50 +487,30 @@ export function useOrderOperations({
       const updateMap = new Map(existingOrdersToUpdate.map((o) => [o.id, o]));
       const delSet = new Set(deletedIds);
 
+      // Optimistic update langsung ke state & localStorage, lalu antrekan 1x batch_edit ke server di background
       setOrders((prev) => {
         const filtered = prev.filter((o) => !delSet.has(o.id));
         const updated = filtered.map((o) => updateMap.get(o.id) || o);
         return newOrdersToAdd.length > 0 ? [...newOrdersToAdd, ...updated] : updated;
       });
 
-      setIsLoadingDb(true);
+      const kitchenLabel = (existingOrdersToUpdate[0]?.tujuanDapur || newOrdersToAdd[0]?.tujuanDapur || 'Nota').trim();
+      enqueueSyncJob({
+        type: 'batch_edit',
+        label: `Simpan edit ${kitchenLabel} (${itemsList.length} item)`,
+        payload: {
+          notaId: sharedNotaId,
+          updates: existingOrdersToUpdate,
+          creates: newOrdersToAdd,
+          deleteIds: deletedIds,
+        },
+      });
+
       const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
       if (isCurrentlyOffline) {
-        setIsLoadingDb(false);
-        showToast(`Anda sedang offline. Perubahan (${itemsList.length} item) disimpan di lokal HP.`, 'info');
-        return;
-      }
-
-      try {
-        if (deletedIds.length > 0) {
-          const deleteResult = await deleteOrdersFromDb(deletedIds);
-          if (!deleteResult.success) {
-            setOrders((prev) => {
-              const currentIds = new Set(prev.map((o) => String(o.id)));
-              const restored = deletedOrders.filter((o) => !currentIds.has(String(o.id)));
-              return [...prev, ...restored];
-            });
-            throw new Error(deleteResult.error || 'Gagal menghapus item dari database');
-          }
-        }
-        for (const itm of existingOrdersToUpdate) {
-          const updateResult = await updateOrderInDb(itm.id, itm);
-          if (!updateResult.success) {
-            throw new Error(updateResult.error || `Gagal memperbarui item ${itm.namaBarang}`);
-          }
-        }
-        if (newOrdersToAdd.length > 0) {
-          const saveResult = await saveOrdersBatchToDb(newOrdersToAdd);
-          if (!saveResult.success) {
-            throw new Error(saveResult.error || 'Gagal menyimpan item baru');
-          }
-        }
-        showToast(`Pesanan (${itemsList.length} item) berhasil diperbarui`, 'edit');
-      } catch (err: any) {
-        console.warn('[handleSaveOrder batch edit error]:', err);
-        showToast(`Anda sedang offline / koneksi terputus. Perubahan (${itemsList.length} item) tetap tersimpan di lokal HP.`, 'info');
-      } finally {
-        setIsLoadingDb(false);
+        showToast(`Offline: Perubahan (${itemsList.length} item) aman di lokal & otomatis tersimpan saat online.`, 'info');
+      } else {
+        showToast(`Menyimpan perubahan (${itemsList.length} item) di latar belakang...`, 'edit');
       }
       return;
     }
@@ -575,89 +577,63 @@ export function useOrderOperations({
     setOrders((prev) => [...newOrdersAdded, ...prev]);
     setSelectedDate(getTodayWIB());
 
+    let newInvoiceRec: InvoiceRecord | undefined;
+    if (newOrdersAdded.length > 0) {
+      const firstItem = newOrdersAdded[0];
+      const totalBeli = newOrdersAdded.reduce((sum, it) => {
+        const rawQJ = Number(it.qty || 0);
+        const rawQB = (it as any).qtyBeli !== undefined && (it as any).qtyBeli !== null
+          ? Number((it as any).qtyBeli)
+          : ((it as any).qty_beli !== undefined && (it as any).qty_beli !== null
+            ? Number((it as any).qty_beli)
+            : rawQJ);
+        const rt = Math.max(0, Number(it.retur) || 0);
+        const qbe = Math.max(0, rawQB - rt);
+        return sum + qbe * Number(it.hargaBeli || 0);
+      }, 0);
+      const totalJual = newOrdersAdded.reduce((sum, it) => {
+        const rawQJ = Number(it.qty || 0);
+        const rt = Math.max(0, Number(it.retur) || 0);
+        const qf = Math.max(0, rawQJ - rt);
+        return sum + qf * Number(it.hargaJual || 0);
+      }, 0);
+      newInvoiceRec = {
+        id: `tx-${Date.now()}`,
+        invoiceNumber: firstItem.invoiceNumber || firstItem.invoice_number || '',
+        tanggalPrint: firstItem.tanggal,
+        createdAt: createdDate,
+        tujuanDapur: firstItem.tujuanDapur,
+        dapur_id: firstItem.dapur_id || null,
+        toko: firstItem.toko,
+        toko_id: firstItem.toko_id || null,
+        items: newOrdersAdded,
+        totalBeli,
+        totalJual,
+        totalProfit: totalJual - totalBeli,
+        pemasok: firstItem.pemasok,
+        pemasok_id: firstItem.pemasok_id || null,
+        status: firstItem.paymentStatus || 'UNPAID',
+      };
+      setInvoices((prev) => [newInvoiceRec!, ...prev]);
+    }
+
+    const firstKitchen = (newOrdersAdded[0]?.tujuanDapur || 'Pesanan').trim();
+    enqueueSyncJob({
+      type: 'create_batch',
+      label: `Simpan ${firstKitchen} (${newOrdersAdded.length} item)`,
+      payload: {
+        items: newOrdersAdded,
+        invoiceRecord: newInvoiceRec,
+      },
+    });
+
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-
     if (isCurrentlyOffline) {
-      setIsLoadingDb(false);
-      showToast(`Anda sedang offline. ${newOrdersAdded.length} pesanan berhasil disimpan di lokal HP.`, 'info');
-      return;
+      showToast(`Offline: ${newOrdersAdded.length} pesanan aman di lokal & otomatis tersimpan saat online.`, 'info');
+    } else {
+      showToast(`Menyimpan ${newOrdersAdded.length} pesanan di latar belakang...`, 'success');
     }
-
-    setIsLoadingDb(true);
-    let successCount = 0;
-    let lastError = '';
-
-    try {
-      const batchRes = await saveOrdersBatchToDb(newOrdersAdded);
-      let finalItemsWithInvoice = newOrdersAdded;
-      if (batchRes.success && batchRes.data && Array.isArray(batchRes.data) && batchRes.data.length > 0) {
-        finalItemsWithInvoice = batchRes.data as OrderItem[];
-        setOrders((prev) => {
-          const idMap = new Map(finalItemsWithInvoice.map((it) => [it.id, it]));
-          return prev.map((o) => idMap.get(o.id) || o);
-        });
-        successCount = finalItemsWithInvoice.length;
-      } else if (batchRes.success) {
-        successCount = newOrdersAdded.length;
-      } else {
-        lastError = batchRes.error || 'Gagal menyimpan pesanan ke database';
-      }
-
-      if (finalItemsWithInvoice.length > 0) {
-        const firstItem = finalItemsWithInvoice[0];
-        const officialInvNum = firstItem.invoiceNumber || firstItem.invoice_number || '';
-
-        const totalBeli = finalItemsWithInvoice.reduce((sum, it) => {
-          const rawQJ = Number(it.qty || 0);
-          const rawQB = (it as any).qtyBeli !== undefined && (it as any).qtyBeli !== null
-            ? Number((it as any).qtyBeli)
-            : ((it as any).qty_beli !== undefined && (it as any).qty_beli !== null
-              ? Number((it as any).qty_beli)
-              : rawQJ);
-          const rt = Math.max(0, Number(it.retur) || 0);
-          const qbe = Math.max(0, rawQB - rt);
-          return sum + qbe * Number(it.hargaBeli || 0);
-        }, 0);
-        const totalJual = finalItemsWithInvoice.reduce((sum, it) => {
-          const rawQJ = Number(it.qty || 0);
-          const rt = Math.max(0, Number(it.retur) || 0);
-          const qf = Math.max(0, rawQJ - rt);
-          return sum + qf * Number(it.hargaJual || 0);
-        }, 0);
-        const newInvoiceRec: InvoiceRecord = {
-          id: `tx-${Date.now()}`,
-          invoiceNumber: officialInvNum,
-          tanggalPrint: firstItem.tanggal,
-          createdAt: createdDate,
-          tujuanDapur: firstItem.tujuanDapur,
-          dapur_id: firstItem.dapur_id || null,
-          toko: firstItem.toko,
-          toko_id: firstItem.toko_id || null,
-          items: finalItemsWithInvoice,
-          totalBeli,
-          totalJual,
-          totalProfit: totalJual - totalBeli,
-          pemasok: firstItem.pemasok,
-          pemasok_id: firstItem.pemasok_id || null,
-          status: firstItem.paymentStatus || 'UNPAID',
-        };
-        setInvoices((prev) => [newInvoiceRec, ...prev]);
-        await saveTransactionToDb(newInvoiceRec).catch(() => {});
-      }
-
-      if (successCount === newOrdersAdded.length) {
-        showToast(`${successCount} pesanan berhasil tersimpan`, 'success');
-      } else {
-        setDbError(lastError);
-        showToast(`Anda sedang offline / server tidak terjangkau. ${newOrdersAdded.length} pesanan tersimpan di lokal HP.`, 'info');
-      }
-    } catch (err: any) {
-      console.warn('[handleSaveOrder offline/sync error]:', err);
-      showToast(`Anda sedang offline / server tidak terjangkau. ${newOrdersAdded.length} pesanan tersimpan di lokal HP.`, 'info');
-    } finally {
-      setIsLoadingDb(false);
-    }
-  }, [orders, editingOrder, editingBatchOrders, masterToko, masterPemasok, masterDapur, setOrders, setSelectedDate, setIsLoadingDb, setInvoices, showToast, setDbError]);
+  }, [orders, editingOrder, editingBatchOrders, masterToko, masterPemasok, masterDapur, setOrders, setSelectedDate, setInvoices, showToast]);
 
   const handleDeleteOrder = useCallback((id: string) => {
     const targetOrder = orders.find((o) => o.id === id);
@@ -673,128 +649,109 @@ export function useOrderOperations({
       isOpen: true,
       title: 'Konfirmasi Hapus Pesanan',
       message: `Yakin hapus data ${desc}? Data akan dihapus secara permanen.`,
-      onConfirm: async () => {
-        setIsLoadingDb(true);
-        setConfirmState((prev) => (prev ? { ...prev, isLoading: true } : null));
-
+      onConfirm: () => {
         const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-        if (isOffline) {
-          if (targetOrder) {
-            setOrders((prev) => prev.filter((o) => o.id !== id));
-            setInvoices((prev) => prev.filter((inv) => inv.id !== id && !inv.items?.some((it) => it.id === id)));
-          } else if (targetInvoice) {
-            setInvoices((prev) => prev.filter((inv) => inv.id !== id));
-          }
-          setIsLoadingDb(false);
-          setConfirmState(null);
-          showToast('Data berhasil dihapus dari lokal HP (mode offline)', 'delete');
-          return;
-        }
+        const orderIdsToDelete: string[] = [];
+        const invoiceIdsToDelete: string[] = [];
 
-        try {
-          if (targetOrder) {
-            const res = await deleteOrderFromDb(targetOrder.id);
-            if (!res.success) {
-              const errMsg = typeof res.error === 'string' ? res.error : ((res.error as any)?.message || 'Terjadi kesalahan');
-              showToast(`Gagal menghapus di database: ${errMsg}`, 'error');
-              setDbError(errMsg);
-              return;
-            }
-            setOrders((prev) => prev.filter((o) => o.id !== id));
+        if (targetOrder) {
+          orderIdsToDelete.push(targetOrder.id);
+          setOrders((prev) => prev.filter((o) => o.id !== id));
 
-            const remainingOrdersInBatch = orders.filter(
-              (o) =>
-                o.id !== id &&
-                o.tanggal === targetOrder.tanggal &&
-                o.toko === targetOrder.toko &&
-                o.tujuanDapur === targetOrder.tujuanDapur &&
-                (o.pemasok || '') === (targetOrder.pemasok || '')
+          const remainingOrdersInBatch = orders.filter(
+            (o) =>
+              o.id !== id &&
+              o.tanggal === targetOrder.tanggal &&
+              o.toko === targetOrder.toko &&
+              o.tujuanDapur === targetOrder.tujuanDapur &&
+              (o.pemasok || '') === (targetOrder.pemasok || '')
+          );
+
+          const matchingInvoices = invoices.filter((inv) => {
+            if (inv.id === id) return true;
+            if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => it.id === id)) return true;
+            const invDate = inv.tanggalPrint || inv.tanggal || inv.createdAt?.split('T')[0] || '';
+            const invToko = inv.toko || inv.items?.[0]?.toko || '';
+            const invDapur = inv.tujuanDapur || inv.items?.[0]?.tujuanDapur || '';
+            const invPemasok = inv.pemasok || inv.items?.[0]?.pemasok || '';
+
+            return (
+              invDate === targetOrder.tanggal &&
+              invToko === targetOrder.toko &&
+              (!targetOrder.tujuanDapur || invDapur === targetOrder.tujuanDapur) &&
+              (!targetOrder.pemasok || invPemasok === targetOrder.pemasok)
             );
+          });
 
-            const matchingInvoices = invoices.filter((inv) => {
-              if (inv.id === id) return true;
-              if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => it.id === id)) return true;
-              const invDate = inv.tanggalPrint || inv.tanggal || inv.createdAt?.split('T')[0] || '';
-              const invToko = inv.toko || inv.items?.[0]?.toko || '';
-              const invDapur = inv.tujuanDapur || inv.items?.[0]?.tujuanDapur || '';
-              const invPemasok = inv.pemasok || inv.items?.[0]?.pemasok || '';
-
-              return (
-                invDate === targetOrder.tanggal &&
-                invToko === targetOrder.toko &&
-                (!targetOrder.tujuanDapur || invDapur === targetOrder.tujuanDapur) &&
-                (!targetOrder.pemasok || invPemasok === targetOrder.pemasok)
-              );
-            });
-
-            if (remainingOrdersInBatch.length === 0) {
-              if (matchingInvoices.length > 0) {
-                const invoiceIdsToDelete = matchingInvoices.map((inv) => inv.id).filter(Boolean);
-                for (const invId of invoiceIdsToDelete) {
-                  await deleteTransactionFromDb(invId);
-                }
-                const delIdsSet = new Set(invoiceIdsToDelete);
-                setInvoices((prev) => prev.filter((inv) => !delIdsSet.has(inv.id)));
-              }
-            } else {
-              setInvoices((prev) =>
-                prev.map((inv) => {
-                  if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => it.id === id)) {
-                    const filteredItems = inv.items.filter((it) => it.id !== id);
-                    const newTotalBeli = filteredItems.reduce((s, it) => {
-                      const rawQJ = Number(it.qty || 0);
-                      const rawQB = (it as any).qtyBeli !== undefined && (it as any).qtyBeli !== null
-                        ? Number((it as any).qtyBeli)
-                        : ((it as any).qty_beli !== undefined && (it as any).qty_beli !== null
-                          ? Number((it as any).qty_beli)
-                          : rawQJ);
-                      const rt = Math.max(0, Number(it.retur) || 0);
-                      const qbe = Math.max(0, rawQB - rt);
-                      return s + qbe * (Number(it.hargaBeli) || 0);
-                    }, 0);
-                    const newTotalJual = filteredItems.reduce((s, it) => {
-                      const rawQJ = Number(it.qty || 0);
-                      const rt = Math.max(0, Number(it.retur) || 0);
-                      const qf = Math.max(0, rawQJ - rt);
-                      return s + qf * (Number(it.hargaJual) || 0);
-                    }, 0);
-                    return {
-                      ...inv,
-                      items: filteredItems,
-                      totalBeli: newTotalBeli,
-                      totalJual: newTotalJual,
-                      totalProfit: newTotalJual - newTotalBeli,
-                    };
-                  }
-                  return inv;
-                })
-              );
+          if (remainingOrdersInBatch.length === 0) {
+            if (matchingInvoices.length > 0) {
+              const invIds = matchingInvoices.map((inv) => inv.id).filter(Boolean);
+              invoiceIdsToDelete.push(...invIds);
+              const delIdsSet = new Set(invIds);
+              setInvoices((prev) => prev.filter((inv) => !delIdsSet.has(inv.id)));
             }
-
-            showToast(`Pesanan "${targetOrder.namaBarang}" berhasil dihapus`, 'delete');
-          } else if (targetInvoice) {
-            const resInv = await deleteTransactionFromDb(targetInvoice.id);
-            if (!resInv.success) {
-              showToast(`Gagal menghapus transaksi: ${resInv.error || 'Terjadi kesalahan'}`, 'error');
-              setDbError(resInv.error || 'Gagal menghapus transaksi');
-              return;
-            }
-            setInvoices((prev) => prev.filter((inv) => inv.id !== targetInvoice.id));
-            showToast('Transaksi berhasil dihapus', 'delete');
           } else {
-            setOrders((prev) => prev.filter((o) => o.id !== id));
-            showToast('Item berhasil dihapus', 'delete');
+            setInvoices((prev) =>
+              prev.map((inv) => {
+                if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => it.id === id)) {
+                  const filteredItems = inv.items.filter((it) => it.id !== id);
+                  const newTotalBeli = filteredItems.reduce((s, it) => {
+                    const rawQJ = Number(it.qty || 0);
+                    const rawQB = (it as any).qtyBeli !== undefined && (it as any).qtyBeli !== null
+                      ? Number((it as any).qtyBeli)
+                      : ((it as any).qty_beli !== undefined && (it as any).qty_beli !== null
+                        ? Number((it as any).qty_beli)
+                        : rawQJ);
+                    const rt = Math.max(0, Number(it.retur) || 0);
+                    const qbe = Math.max(0, rawQB - rt);
+                    return s + qbe * (Number(it.hargaBeli) || 0);
+                  }, 0);
+                  const newTotalJual = filteredItems.reduce((s, it) => {
+                    const rawQJ = Number(it.qty || 0);
+                    const rt = Math.max(0, Number(it.retur) || 0);
+                    const qf = Math.max(0, rawQJ - rt);
+                    return s + qf * (Number(it.hargaJual) || 0);
+                  }, 0);
+                  return {
+                    ...inv,
+                    items: filteredItems,
+                    totalBeli: newTotalBeli,
+                    totalJual: newTotalJual,
+                    totalProfit: newTotalJual - newTotalBeli,
+                  };
+                }
+                return inv;
+              })
+            );
           }
-        } catch (err: any) {
-          console.error('Error in handleDeleteOrder:', err);
-          showToast(`Gagal menghapus: ${err?.message || 'Error tidak diketahui'}`, 'error');
-        } finally {
-          setIsLoadingDb(false);
-          setConfirmState(null);
+        } else if (targetInvoice) {
+          invoiceIdsToDelete.push(targetInvoice.id);
+          setInvoices((prev) => prev.filter((inv) => inv.id !== targetInvoice.id));
+        } else {
+          setOrders((prev) => prev.filter((o) => o.id !== id));
         }
+
+        if (orderIdsToDelete.length > 0 || invoiceIdsToDelete.length > 0) {
+          enqueueSyncJob({
+            type: 'delete_orders',
+            label: `Hapus ${desc}`,
+            payload: {
+              orderIds: orderIdsToDelete,
+              invoiceIds: invoiceIdsToDelete,
+            },
+          });
+        }
+
+        setConfirmState(null);
+        showToast(
+          isOffline
+            ? `Hapus ${desc} disimpan lokal (otomatis sync saat online)`
+            : `${desc} dihapus — menyinkronkan ke server...`,
+          'delete'
+        );
       },
     });
-  }, [orders, invoices, setConfirmState, setIsLoadingDb, showToast, setDbError, setOrders, setInvoices]);
+  }, [orders, invoices, setConfirmState, showToast, setOrders, setInvoices]);
 
   const handleDeleteBatchOrders = useCallback((items: OrderItem[]) => {
     if (!items || items.length === 0) return;
@@ -805,64 +762,59 @@ export function useOrderOperations({
       isOpen: true,
       title: 'Hapus Seluruh Pesanan Transaksi',
       message: `Yakin hapus seluruh pesanan (${items.length} item) untuk ${desc}? Log transaksi terkait juga akan dihapus.`,
-      onConfirm: async () => {
-        setIsLoadingDb(true);
-        setConfirmState((prev) => (prev ? { ...prev, isLoading: true } : null));
+      onConfirm: () => {
+        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const ids = items.map((it) => it.id);
+        const itemIds = new Set(ids);
+        setOrders((prev) => prev.filter((o) => !itemIds.has(o.id)));
 
-        try {
-          const ids = items.map((it) => it.id);
-          const res = await deleteOrdersFromDb(ids);
-          if (!res.success) {
-            const errMsg = typeof res.error === 'string' ? res.error : ((res.error as any)?.message || 'Terjadi kesalahan');
-            showToast(`Gagal menghapus dari database: ${errMsg}`, 'error');
-            return;
-          }
+        const batchTanggal = first.tanggal;
+        const batchToko = first.toko || '';
+        const batchDapur = first.tujuanDapur || '';
+        const batchPemasok = first.pemasok || '';
 
-          const itemIds = new Set(ids);
-          setOrders((prev) => prev.filter((o) => !itemIds.has(o.id)));
+        const matchingInvoices = invoices.filter((inv) => {
+          if (itemIds.has(inv.id)) return true;
+          if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => itemIds.has(it.id))) return true;
 
-          const batchTanggal = first.tanggal;
-          const batchToko = first.toko || '';
-          const batchDapur = first.tujuanDapur || '';
-          const batchPemasok = first.pemasok || '';
+          const invDate = inv.tanggalPrint || inv.tanggal || inv.createdAt?.split('T')[0] || '';
+          const invToko = inv.toko || inv.items?.[0]?.toko || '';
+          const invDapur = inv.tujuanDapur || inv.items?.[0]?.tujuanDapur || '';
+          const invPemasok = inv.pemasok || inv.items?.[0]?.pemasok || '';
 
-          const matchingInvoices = invoices.filter((inv) => {
-            if (itemIds.has(inv.id)) return true;
-            if (inv.items && Array.isArray(inv.items) && inv.items.some((it) => itemIds.has(it.id))) return true;
+          return (
+            invDate === batchTanggal &&
+            invToko === batchToko &&
+            (!batchDapur || invDapur === batchDapur) &&
+            (!batchPemasok || invPemasok === batchPemasok)
+          );
+        });
 
-            const invDate = inv.tanggalPrint || inv.tanggal || inv.createdAt?.split('T')[0] || '';
-            const invToko = inv.toko || inv.items?.[0]?.toko || '';
-            const invDapur = inv.tujuanDapur || inv.items?.[0]?.tujuanDapur || '';
-            const invPemasok = inv.pemasok || inv.items?.[0]?.pemasok || '';
-
-            return (
-              invDate === batchTanggal &&
-              invToko === batchToko &&
-              (!batchDapur || invDapur === batchDapur) &&
-              (!batchPemasok || invPemasok === batchPemasok)
-            );
-          });
-
-          if (matchingInvoices.length > 0) {
-            const invoiceIdsToDelete = matchingInvoices.map((inv) => inv.id).filter(Boolean);
-            for (const invId of invoiceIdsToDelete) {
-              await deleteTransactionFromDb(invId);
-            }
-            const delIdsSet = new Set(invoiceIdsToDelete);
-            setInvoices((prev) => prev.filter((inv) => !delIdsSet.has(inv.id)));
-          }
-
-          showToast(`${items.length} pesanan & transaksi terkait berhasil dihapus`, 'delete');
-        } catch (err: any) {
-          console.error('Error handleDeleteBatchOrders:', err);
-          showToast(`Gagal menghapus pesanan: ${err?.message || err}`, 'error');
-        } finally {
-          setIsLoadingDb(false);
-          setConfirmState(null);
+        const invoiceIdsToDelete = matchingInvoices.map((inv) => inv.id).filter(Boolean);
+        if (invoiceIdsToDelete.length > 0) {
+          const delIdsSet = new Set(invoiceIdsToDelete);
+          setInvoices((prev) => prev.filter((inv) => !delIdsSet.has(inv.id)));
         }
+
+        enqueueSyncJob({
+          type: 'delete_orders',
+          label: `Hapus nota (${items.length} item)`,
+          payload: {
+            orderIds: ids,
+            invoiceIds: invoiceIdsToDelete,
+          },
+        });
+
+        setConfirmState(null);
+        showToast(
+          isOffline
+            ? `${items.length} pesanan dihapus di lokal (otomatis sync saat online)`
+            : `${items.length} pesanan dihapus — menyinkronkan ke server...`,
+          'delete'
+        );
       },
     });
-  }, [invoices, setConfirmState, setIsLoadingDb, setOrders, setInvoices, showToast]);
+  }, [invoices, setConfirmState, setOrders, setInvoices, showToast]);
 
   const handleDeleteKitchenOrders = useCallback((targetName: string, date: string) => {
     const matchingOrders = orders.filter(
@@ -873,54 +825,55 @@ export function useOrderOperations({
       isOpen: true,
       title: 'Hapus Semua Pesanan',
       message: `Hapus semua pesanan (${matchingOrders.length} item) untuk ${targetName} pada tanggal ${date}? Data akan dihapus permanen.`,
-      onConfirm: async () => {
-        setIsLoadingDb(true);
-        setConfirmState((prev) => (prev ? { ...prev, isLoading: true } : null));
+      onConfirm: () => {
+        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const ids = matchingOrders.map((o) => o.id);
+        const itemIds = new Set(ids);
 
-        try {
-          const ids = matchingOrders.map((o) => o.id);
-          if (ids.length > 0) {
-            const res = await deleteOrdersFromDb(ids);
-            if (!res.success) {
-              showToast(`Gagal: ${res.error}`, 'error');
-              return;
-            }
-
-            const itemIds = new Set(ids);
-            const matchingInvoices = invoices.filter((inv) => {
-              if (itemIds.has(inv.id)) return true;
-              const invDate = inv.tanggalPrint || inv.tanggal;
-              const invToko = inv.toko;
-              const invDapur = inv.tujuanDapur;
-              return (
-                invDate === date &&
-                (invToko === targetName || invDapur === targetName)
-              );
-            });
-
-            for (const inv of matchingInvoices) {
-              if (inv.id) await deleteTransactionFromDb(inv.id);
-            }
-            const delIds = new Set(matchingInvoices.map((inv) => inv.id));
-            setInvoices((prev) => prev.filter((inv) => !delIds.has(inv.id)));
-          }
-
-          setOrders((prev) =>
-            prev.filter(
-              (o) => !((o.toko === targetName || o.tujuanDapur === targetName) && o.tanggal === date)
-            )
+        const matchingInvoices = invoices.filter((inv) => {
+          if (itemIds.has(inv.id)) return true;
+          const invDate = inv.tanggalPrint || inv.tanggal;
+          const invToko = inv.toko;
+          const invDapur = inv.tujuanDapur;
+          return (
+            invDate === date &&
+            (invToko === targetName || invDapur === targetName)
           );
-          showToast('Semua pesanan berhasil dihapus', 'delete');
-        } catch (err: any) {
-          console.error('Error deleting kitchen orders:', err);
-          showToast(`Gagal: ${err?.message || err}`, 'error');
-        } finally {
-          setIsLoadingDb(false);
-          setConfirmState(null);
+        });
+
+        const invoiceIdsToDelete = matchingInvoices.map((inv) => inv.id).filter(Boolean);
+        if (invoiceIdsToDelete.length > 0) {
+          const delIds = new Set(invoiceIdsToDelete);
+          setInvoices((prev) => prev.filter((inv) => !delIds.has(inv.id)));
         }
+
+        setOrders((prev) =>
+          prev.filter(
+            (o) => !((o.toko === targetName || o.tujuanDapur === targetName) && o.tanggal === date)
+          )
+        );
+
+        if (ids.length > 0 || invoiceIdsToDelete.length > 0) {
+          enqueueSyncJob({
+            type: 'delete_orders',
+            label: `Hapus ${ids.length} pesanan (${targetName})`,
+            payload: {
+              orderIds: ids,
+              invoiceIds: invoiceIdsToDelete,
+            },
+          });
+        }
+
+        setConfirmState(null);
+        showToast(
+          isOffline
+            ? 'Pesanan dihapus lokal (otomatis sync saat online)'
+            : 'Semua pesanan dihapus — menyinkronkan ke server...',
+          'delete'
+        );
       },
     });
-  }, [orders, invoices, setConfirmState, setIsLoadingDb, setInvoices, setOrders, showToast]);
+  }, [orders, invoices, setConfirmState, setInvoices, setOrders, showToast]);
 
   const handleOpenEditOrder = useCallback((item: OrderItem, batchItems?: OrderItem[]) => {
     let finalBatch = batchItems;

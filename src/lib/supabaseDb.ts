@@ -480,10 +480,12 @@ export async function saveOrdersBatchToDb(orders: OrderItem[]): Promise<{ succes
     }
 
     const payloads = validItems.map(buildPesananPayload);
+    const bodyStr = JSON.stringify({ items: payloads });
     const res = await fetch('/api/pesanan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: payloads }),
+      body: bodyStr,
+      keepalive: bodyStr.length < 60000,
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || json.success === false) {
@@ -593,10 +595,12 @@ export async function updateOrderInDb(id: string, updates: Partial<OrderItem>): 
       } catch (_) {}
     }
 
+    const bodyStr = JSON.stringify({ id, ...payload });
     const res = await fetch(`/api/pesanan?id=${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, ...payload }),
+      body: bodyStr,
+      keepalive: bodyStr.length < 60000,
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -608,6 +612,80 @@ export async function updateOrderInDb(id: string, updates: Partial<OrderItem>): 
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Error saat update pesanan' };
+  }
+}
+
+/**
+ * Mengirim seluruh perubahan edit nota (update item eksisting, tambah item baru, hapus item)
+ * dalam 1 request HTTP tunggal (keepalive) sehingga backend memproses penuh meski modal/tab ditutup.
+ */
+export async function batchEditOrdersInDb(params: {
+  updates: OrderItem[];
+  creates: OrderItem[];
+  deleteIds: string[];
+  notaId?: string;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  updated?: OrderItem[];
+  created?: OrderItem[];
+  deletedCount?: number;
+  invoiceNumber?: string;
+}> {
+  try {
+    const updatePayloads = (params.updates || []).map((itm) => ({
+      id: itm.id,
+      ...buildUpdatePesananPayload(itm),
+    }));
+    const createPayloads = (params.creates || [])
+      .filter((o) => {
+        const finalItem = ((o.namaBarang || (o as any).item || (o as any).nama_barang || '') as string).trim();
+        const finalDapur = ((o.tujuanDapur || (o as any).dapur || (o as any).tujuan_dapur || '') as string).trim();
+        return finalItem.length > 0 && finalDapur.length > 0;
+      })
+      .map(buildPesananPayload);
+
+    const bodyStr = JSON.stringify({
+      action: 'batch_edit',
+      notaId: params.notaId,
+      updates: updatePayloads,
+      creates: createPayloads,
+      deleteIds: params.deleteIds || [],
+    });
+
+    const res = await fetch('/api/pesanan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyStr,
+      keepalive: bodyStr.length < 60000,
+    });
+
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+      return {
+        success: false,
+        error: json.error || json.message || `HTTP ${res.status}: Gagal menyimpan perubahan nota di server`,
+      };
+    }
+
+    invalidateCache('pesanan');
+    invalidateCache('summary');
+
+    const rawUpdated = Array.isArray(json.data?.updated) ? json.data.updated.map(mapRawOrder) : [];
+    const rawCreated = Array.isArray(json.data?.created) ? json.data.created.map(mapRawOrder) : [];
+
+    return {
+      success: true,
+      updated: rawUpdated,
+      created: rawCreated,
+      deletedCount: json.data?.deletedCount || 0,
+      invoiceNumber: json.data?.invoiceNumber,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Error koneksi saat menyimpan perubahan nota',
+    };
   }
 }
 
@@ -628,10 +706,12 @@ export async function batchUpdateStatusInDb(
       } catch (_) {}
     }
 
+    const bodyStr = JSON.stringify({ action: 'batch_status', ids, ...updates });
     const res = await fetch('/api/pesanan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'batch_status', ids, ...updates }),
+      body: bodyStr,
+      keepalive: bodyStr.length < 60000,
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -1461,4 +1541,109 @@ export async function deleteOperationalExpenseInDb(id: string): Promise<{ succes
 
   return { success: false, error: 'Gagal menghapus pengeluaran operasional' };
 }
+
+// -----------------------------------------------------------------------------
+// PESANAN AUDIT LOG & 1-CLICK RECOVERY CLIENT API
+// -----------------------------------------------------------------------------
+export interface PesananAuditLogItem {
+  id: number;
+  pesanan_id: string;
+  nota_id?: string | null;
+  invoice_number?: string | null;
+  item: string;
+  dapur: string;
+  toko: string;
+  tanggal?: string | null;
+  action: 'UPDATE' | 'DELETE' | 'RESTORE';
+  old_cashback?: number | null;
+  new_cashback?: number | null;
+  old_harga_jual?: number | null;
+  new_harga_jual?: number | null;
+  old_harga_beli?: number | null;
+  new_harga_beli?: number | null;
+  old_qty?: number | null;
+  new_qty?: number | null;
+  old_retur?: number | null;
+  new_retur?: number | null;
+  old_status_pembayaran?: string | null;
+  new_status_pembayaran?: string | null;
+  changed_at: string;
+}
+
+export async function fetchPesananAuditLogsFromDb(options?: {
+  limit?: number;
+  pesananId?: string;
+  notaId?: string;
+}): Promise<{
+  success: boolean;
+  logs: PesananAuditLogItem[];
+  tableMissing?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const params = new URLSearchParams({ action: 'audit_log' });
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (options?.pesananId) params.set('pesananId', options.pesananId);
+    if (options?.notaId) params.set('notaId', options.notaId);
+    params.set('_t', String(Date.now()));
+
+    const res = await fetch(`/api/pesanan?${params.toString()}`, {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+      return {
+        success: false,
+        logs: [],
+        error: json.error || 'Gagal memuat riwayat audit log',
+      };
+    }
+    return {
+      success: true,
+      logs: Array.isArray(json.logs) ? json.logs : [],
+      tableMissing: Boolean(json.tableMissing),
+      message: json.message,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      logs: [],
+      error: err?.message || 'Koneksi ke server terputus',
+    };
+  }
+}
+
+export async function restorePesananFromAuditInDb(auditId: number): Promise<{
+  success: boolean;
+  data?: OrderItem;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/pesanan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'restore_audit', auditId }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+      return {
+        success: false,
+        error: json.error || 'Gagal memulihkan data dari audit log',
+      };
+    }
+    invalidateCache('pesanan');
+    invalidateCache('summary');
+    return {
+      success: true,
+      data: json.data ? mapRawOrder(json.data) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Error saat memulihkan data dari audit log',
+    };
+  }
+}
+
 

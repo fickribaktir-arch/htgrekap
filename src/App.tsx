@@ -16,6 +16,7 @@ import {
   INITIAL_PEMASOK 
 } from './constants/initialData';
 import { HeaderBanner } from './components/HeaderBanner';
+import { SaveStatusCircle } from './components/SaveStatusCircle';
 import { BottomNav, TabType } from './components/BottomNav';
 import { DashboardView } from './components/DashboardView';
 import { SupplierMonitoringView } from './components/SupplierMonitoringView';
@@ -24,11 +25,7 @@ import { OperationalExpensesView } from './components/OperationalExpensesView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { Toast, ToastMessage, ToastType } from './components/Toast';
 import { getTodayWIB, isOrderToday, isOrderThisWeek, getWeekRange } from './lib/formatters';
-import { 
-  createOperationalExpenseInDb, 
-  updateOperationalExpenseInDb, 
-  deleteOperationalExpenseInDb 
-} from './lib/supabaseDb';
+import { enqueueSyncJob } from './lib/syncQueue';
 import { motion, AnimatePresence } from 'motion/react';
 
 // Lazy-loaded modal components to significantly reduce initial bundle size and tablet memory usage
@@ -188,6 +185,9 @@ export default function App() {
     setIsLoadingDb,
     isOnline,
     setDbError,
+    syncStatus,
+    triggerManualSync,
+    loadDatabaseData,
   } = useDatabaseSync({
     activeTab,
     setOrders,
@@ -431,85 +431,76 @@ export default function App() {
     showToast('Seluruh data pesanan, transaksi, catatan, dan pengeluaran berhasil dihapus bersih', 'delete');
   }, [setOrders, setInvoices, setExportHistory, setNotes, showToast]);
 
-  // Operational Expenses CRUD Handlers
+  // Operational Expenses CRUD Handlers (Offline-First via syncQueue)
   const handleCreateOperationalExpense = useCallback(async (data: Partial<OperationalExpense>) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const tempId = data.id || `exp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
     const localItem: OperationalExpense = {
-      id: data.id || `exp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      tanggal: data.tanggal || new Date().toISOString().slice(0, 10),
+      id: tempId,
+      tanggal: data.tanggal || nowIso.slice(0, 10),
       kategori: data.kategori || 'Lainnya',
       nominal: Number(data.nominal) || 0,
       metodePembayaran: data.metodePembayaran || data.metode_pembayaran || 'Tunai',
       metode_pembayaran: data.metodePembayaran || data.metode_pembayaran || 'Tunai',
       keterangan: data.keterangan || '',
-      createdAt: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      createdAt: nowIso,
+      created_at: nowIso,
+      updatedAt: nowIso,
+      updated_at: nowIso,
     };
 
-    if (isCurrentlyOffline) {
-      setOperationalExpenses((prev) => [localItem, ...prev]);
-      showToast('Anda sedang offline. Pengeluaran disimpan di lokal HP.', 'info');
-      return;
-    }
+    setOperationalExpenses((prev) => [localItem, ...prev]);
+    enqueueSyncJob({
+      type: 'expense_create',
+      label: `Simpan pengeluaran (${localItem.kategori})`,
+      payload: { tempId, data: localItem },
+    });
 
-    try {
-      const res = await createOperationalExpenseInDb(data);
-      if (res.success && res.expense) {
-        setOperationalExpenses((prev) => [res.expense!, ...prev]);
-        showToast('Pengeluaran operasional berhasil dicatat!', 'success');
-      } else {
-        setOperationalExpenses((prev) => [localItem, ...prev]);
-        showToast('Server offline / belum terhubung. Disimpan di lokal HP.', 'info');
-      }
-    } catch (err: any) {
-      setOperationalExpenses((prev) => [localItem, ...prev]);
-      showToast('Anda sedang offline. Pengeluaran disimpan di lokal HP.', 'info');
-    }
+    showToast(
+      isCurrentlyOffline
+        ? 'Pengeluaran disimpan di lokal HP (otomatis sync saat online).'
+        : 'Pengeluaran operasional dicatat — menyinkronkan ke server...',
+      isCurrentlyOffline ? 'info' : 'success'
+    );
   }, [showToast, setOperationalExpenses]);
 
   const handleUpdateOperationalExpense = useCallback(async (id: string, data: Partial<OperationalExpense>) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    setOperationalExpenses((prev) => prev.map((e) => (e.id === id ? { ...e, ...data, updatedAt: new Date().toISOString() } : e)));
+    setOperationalExpenses((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, ...data, updatedAt: new Date().toISOString() } : e))
+    );
 
-    if (isCurrentlyOffline) {
-      showToast('Anda sedang offline. Perubahan pengeluaran disimpan di lokal HP.', 'info');
-      return;
-    }
+    enqueueSyncJob({
+      type: 'expense_update',
+      label: `Edit pengeluaran (${data.kategori || 'Operasional'})`,
+      payload: { id, data },
+    });
 
-    try {
-      const res = await updateOperationalExpenseInDb(id, data);
-      if (res.success && res.expense) {
-        setOperationalExpenses((prev) => prev.map((e) => (e.id === id ? res.expense! : e)));
-        showToast('Pengeluaran operasional berhasil diperbarui!', 'edit');
-      } else {
-        showToast('Perubahan diperbarui di penyimpanan lokal HP.', 'info');
-      }
-    } catch (err: any) {
-      showToast('Perubahan diperbarui di penyimpanan lokal HP (offline).', 'info');
-    }
+    showToast(
+      isCurrentlyOffline
+        ? 'Perubahan pengeluaran disimpan lokal (otomatis sync saat online).'
+        : 'Pengeluaran operasional diperbarui — menyinkronkan ke server...',
+      isCurrentlyOffline ? 'info' : 'edit'
+    );
   }, [showToast, setOperationalExpenses]);
 
   const handleDeleteOperationalExpense = useCallback(async (id: string) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     setOperationalExpenses((prev) => prev.filter((e) => e.id !== id));
 
-    if (isCurrentlyOffline) {
-      showToast('Anda sedang offline. Pengeluaran dihapus dari lokal HP.', 'delete');
-      return;
-    }
+    enqueueSyncJob({
+      type: 'expense_delete',
+      label: 'Hapus pengeluaran operasional',
+      payload: { id },
+    });
 
-    try {
-      const res = await deleteOperationalExpenseInDb(id);
-      if (res.success) {
-        showToast('Pengeluaran operasional berhasil dihapus!', 'delete');
-      } else {
-        showToast('Pengeluaran dihapus dari penyimpanan lokal HP.', 'delete');
-      }
-    } catch (err: any) {
-      showToast('Pengeluaran dihapus dari penyimpanan lokal HP.', 'delete');
-    }
+    showToast(
+      isCurrentlyOffline
+        ? 'Pengeluaran dihapus di lokal (otomatis sync saat online).'
+        : 'Pengeluaran operasional dihapus — menyinkronkan ke server...',
+      'delete'
+    );
   }, [showToast, setOperationalExpenses]);
 
   return (
@@ -531,9 +522,22 @@ export default function App() {
           isSyncingGas={isLoadingDb}
           isExportingActive={isExportingActive}
           exportHistoryCount={exportHistory.length}
-          pendingSyncCount={0}
+          pendingSyncCount={syncStatus.pendingCount}
           isOnline={isOnline}
+          syncStatus={syncStatus}
+          onTriggerSync={triggerManualSync}
         />
+      )}
+
+      {/* Floating Save Progress Circle on non-dashboard tabs when actively saving, offline, or pending */}
+      {activeTab !== 'dashboard' && (syncStatus.status !== 'idle' || !isOnline) && (
+        <div className="fixed top-3 right-3 z-40 no-print">
+          <SaveStatusCircle
+            syncStatus={syncStatus}
+            isOnline={isOnline}
+            onTriggerSync={triggerManualSync}
+          />
+        </div>
       )}
 
       {/* Main Content Body (Standard static div without drag gesture for butter-smooth tablet performance) */}
@@ -819,6 +823,7 @@ export default function App() {
         onUpdateOrders={setOrders}
         onDeleteAllData={handleDeleteAllData}
         onRefreshData={refreshMasterData}
+        onRefreshOrders={() => loadDatabaseData(false)}
         onLockApp={handleLockApp}
       />
 

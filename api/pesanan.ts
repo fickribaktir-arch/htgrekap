@@ -2,6 +2,9 @@ import {
   getOrdersFromDb,
   createOrdersInDb,
   updateOrderInDb,
+  batchEditOrdersInDb,
+  getPesananAuditLogsFromDb,
+  restorePesananFromAuditInDb,
   updateBatchOrdersInDb,
   deleteOrdersFromDb,
   getPeriodSummaryFromDb,
@@ -40,6 +43,13 @@ export default async function handler(req: any, res: any) {
     // 1. GET: Fetch Orders OR Period Summary
     if (req.method === 'GET') {
       const action = query.action;
+      if (action === 'audit_log') {
+        const limit = query.limit ? Number(query.limit) : 50;
+        const pesananId = query.pesananId as string | undefined;
+        const notaId = query.notaId as string | undefined;
+        const auditRes = await getPesananAuditLogsFromDb({ limit, pesananId, notaId });
+        return res.status(200).json({ success: true, ...auditRes });
+      }
       if (action === 'period_summary' || action === 'summary') {
         const period = (query.period as string) || 'mingguan';
         const date = query.date as string | undefined;
@@ -68,6 +78,31 @@ export default async function handler(req: any, res: any) {
     // 2. POST: Create Orders OR Batch Update Status
     if (req.method === 'POST') {
       const action = query.action || body.action;
+      if (action === 'restore_audit') {
+        const auditId = Number(body.auditId || query.auditId);
+        if (!auditId || isNaN(auditId)) {
+          return res.status(400).json({ success: false, error: 'auditId wajib disertakan.' });
+        }
+        const restored = await restorePesananFromAuditInDb(auditId);
+        return res.status(200).json({
+          success: true,
+          data: restored,
+          message: 'Data pesanan berhasil dipulihkan dari audit log',
+        });
+      }
+      if (action === 'batch_edit') {
+        const result = await batchEditOrdersInDb({
+          updates: body.updates || [],
+          creates: body.creates || [],
+          deleteIds: body.deleteIds || [],
+          notaId: body.notaId || body.nota_id,
+        });
+        return res.status(200).json({
+          success: true,
+          data: result,
+          message: 'Seluruh perubahan pesanan berhasil disimpan di server',
+        });
+      }
       if (action === 'batch_status' || Array.isArray(body.ids)) {
         const ids = body.ids || [];
         const status = body.status;
@@ -104,6 +139,19 @@ export default async function handler(req: any, res: any) {
     // 3. PUT / PATCH: Update Single Order OR Batch Status
     if (req.method === 'PUT' || req.method === 'PATCH') {
       const action = query.action || body.action;
+      if (action === 'batch_edit') {
+        const result = await batchEditOrdersInDb({
+          updates: body.updates || [],
+          creates: body.creates || [],
+          deleteIds: body.deleteIds || [],
+          notaId: body.notaId || body.nota_id,
+        });
+        return res.status(200).json({
+          success: true,
+          data: result,
+          message: 'Seluruh perubahan pesanan berhasil disimpan di server',
+        });
+      }
       if (action === 'batch_status' || (Array.isArray(body.ids) && body.ids.length > 0)) {
         const ids = body.ids;
         const updates: any = {};

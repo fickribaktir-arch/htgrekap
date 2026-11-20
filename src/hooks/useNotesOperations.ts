@@ -3,10 +3,10 @@ import { NoteItem, OrderItem, MasterToko, MasterPemasok, MasterDapur } from '../
 import { getTodayWIB } from '../lib/formatters';
 import { 
   saveOrderToDb, 
-  saveNoteToDb, 
   updateNoteInDb, 
   deleteNoteFromDb 
 } from '../lib/supabaseDb';
+import { enqueueSyncJob } from '../lib/syncQueue';
 
 interface UseNotesOperationsProps {
   notes: NoteItem[];
@@ -168,9 +168,16 @@ export function useNotesOperations({
       );
       showToast('Status item dikembalikan ke Follow Up aktif', 'info');
 
-      updateNoteInDb(target.id, {
-        isDone: false,
-        status: 'pending',
+      enqueueSyncJob({
+        type: 'note_update',
+        label: 'Update status Follow Up',
+        payload: {
+          noteId: target.id,
+          updates: {
+            isDone: false,
+            status: 'pending',
+          },
+        },
       });
     }
   }, [notes, handleOpenFollowUpNote, setNotes, showToast]);
@@ -181,31 +188,36 @@ export function useNotesOperations({
     showToast('Item follow up berhasil dihapus', 'delete');
 
     if (target) {
-      await deleteNoteFromDb(target.id);
+      enqueueSyncJob({
+        type: 'note_delete',
+        label: 'Hapus Follow Up',
+        payload: { noteIds: [target.id] },
+      });
     }
   }, [notes, setNotes, showToast]);
 
   const handleDeleteSelectedNotes = useCallback(async (noteIds: string[]) => {
     const selected = new Set(noteIds);
     const targets = notes.filter((note) => selected.has(note.id));
-    const deletedIds: string[] = [];
+    if (targets.length === 0) return;
 
-    for (const note of targets) {
-      const result = await deleteNoteFromDb(note.id);
-      if (result.success) deletedIds.push(note.id);
-    }
+    const targetIds = targets.map((n) => n.id);
+    const targetSet = new Set(targetIds);
+    setNotes((prev) => prev.filter((note) => !targetSet.has(note.id)));
 
-    if (deletedIds.length > 0) {
-      const deleted = new Set(deletedIds);
-      setNotes((prev) => prev.filter((note) => !deleted.has(note.id)));
-    }
+    enqueueSyncJob({
+      type: 'note_delete',
+      label: `Hapus ${targetIds.length} Follow Up`,
+      payload: { noteIds: targetIds },
+    });
 
-    const failed = targets.length - deletedIds.length;
-    if (failed > 0) {
-      showToast(`${deletedIds.length} Follow Up dihapus, ${failed} gagal. Coba lagi untuk sisanya.`, 'error');
-    } else if (deletedIds.length > 0) {
-      showToast(`${deletedIds.length} Follow Up berhasil dihapus`, 'delete');
-    }
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    showToast(
+      isOffline
+        ? `${targetIds.length} Follow Up dihapus lokal (otomatis sync saat online)`
+        : `${targetIds.length} Follow Up berhasil dihapus`,
+      'delete'
+    );
   }, [notes, setNotes, showToast]);
 
   const handleSaveNote = useCallback(async (noteData: Omit<NoteItem, 'id' | 'createdAt'>) => {
@@ -217,9 +229,20 @@ export function useNotesOperations({
     };
 
     setNotes((prev) => [newNote, ...prev]);
-    showToast('Item follow up berhasil disimpan', 'success');
 
-    await saveNoteToDb(newNote);
+    enqueueSyncJob({
+      type: 'note_create',
+      label: `Simpan Follow Up (${newNote.namaBarang || newNote.tujuanDapur || 'Catatan'})`,
+      payload: { note: newNote },
+    });
+
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    showToast(
+      isOffline
+        ? 'Follow up disimpan lokal (otomatis sync saat online)'
+        : 'Item follow up berhasil disimpan',
+      'success'
+    );
   }, [selectedDate, setNotes, showToast]);
 
   return {

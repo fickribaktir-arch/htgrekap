@@ -34,6 +34,8 @@ import { parseDateSafe, formatTanggalWeb, formatTanggalSimple, getTodayWIB, form
 import { DashboardSummaryMetrics } from '../lib/orderValidation';
 import { AnimatedCounter } from './AnimatedCounter';
 import { ThemeToggle } from './ThemeToggle';
+import { SaveStatusCircle } from './SaveStatusCircle';
+import { SyncQueueSnapshot } from '../lib/syncQueue';
 
 interface HeaderBannerProps {
   period: DashboardPeriod;
@@ -53,6 +55,8 @@ interface HeaderBannerProps {
   exportHistoryCount?: number;
   pendingSyncCount?: number;
   isOnline?: boolean;
+  syncStatus?: SyncQueueSnapshot;
+  onTriggerSync?: () => void;
 }
 
 export const HeaderBanner: React.FC<HeaderBannerProps> = React.memo(({
@@ -73,6 +77,8 @@ export const HeaderBanner: React.FC<HeaderBannerProps> = React.memo(({
   exportHistoryCount = 0,
   pendingSyncCount = 0,
   isOnline = true,
+  syncStatus,
+  onTriggerSync,
 }) => {
   // Data konversi lama tetap tersimpan untuk audit, tetapi bukan lagi antrean Follow Up.
   const followUpNotes = useMemo(
@@ -187,8 +193,13 @@ export const HeaderBanner: React.FC<HeaderBannerProps> = React.memo(({
               </div>
             </div>
 
-            {/* Mobile Header Action Icons (Dark Mode, Download History, Settings) */}
+            {/* Mobile Header Action Icons (Save Progress, Dark Mode, Download History, Settings) */}
             <div className="sm:hidden flex items-center gap-1.5">
+              <SaveStatusCircle
+                syncStatus={syncStatus}
+                isOnline={isOnline}
+                onTriggerSync={onTriggerSync}
+              />
               <ThemeToggle />
 
               <button
@@ -248,8 +259,13 @@ export const HeaderBanner: React.FC<HeaderBannerProps> = React.memo(({
                 </button>
               ))}
             </div>
-            {/* Desktop Action Buttons: Dark Mode | Download | Settings */}
+            {/* Desktop Action Buttons: Save Progress | Dark Mode | Download | Settings */}
             <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+              <SaveStatusCircle
+                syncStatus={syncStatus}
+                isOnline={isOnline}
+                onTriggerSync={onTriggerSync}
+              />
               <ThemeToggle />
 
               <button

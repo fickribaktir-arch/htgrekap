@@ -690,16 +690,16 @@ export async function updateOrderInDb(id: string, updates: any) {
   try {
     const supabase = getSupabase();
 
-    // 1. Cek order saat ini untuk ambil nota_id dan deteksi perubahan tanggal/toko
+    // 1. Cek order saat ini untuk ambil nota_id dan deteksi perubahan tanggal/toko SEBENARNYA
     let targetNotaId = updates.nota_id || updates.notaId;
     let oldOrder: any = null;
-    const isDateOrStoreChanged =
+    const hasDateOrStoreInPayload =
       updates.tanggal !== undefined ||
       updates.toko !== undefined ||
       updates.toko_id !== undefined ||
       updates.tokoId !== undefined;
 
-    if (isDateOrStoreChanged || !targetNotaId || targetDeliveryStatus !== null) {
+    if (hasDateOrStoreInPayload || !targetNotaId || targetDeliveryStatus !== null) {
       const { data: curOrd } = await supabase
         .from('pesanan')
         .select('id,nota_id,tanggal,toko,toko_id,invoice_number,catatan')
@@ -709,7 +709,26 @@ export async function updateOrderInDb(id: string, updates: any) {
       if (!targetNotaId) targetNotaId = curOrd?.nota_id;
     }
 
-    // 2. Jika tanggal atau toko berubah, hitung ulang nomor invoice resmi (Aturan 9 & 10)
+    // Bandingkan nilai baru vs nilai lama di DB (jangan trigger propagasi/RPC jika tanggal & toko tidak berubah!)
+    const oldDateNorm = oldOrder?.tanggal ? String(oldOrder.tanggal).split('T')[0] : '';
+    const newDateNorm = payload.tanggal !== undefined ? String(payload.tanggal).split('T')[0] : oldDateNorm;
+    const dateActuallyChanged = Boolean(oldOrder && payload.tanggal !== undefined && oldDateNorm !== newDateNorm);
+    const storeNameChanged = Boolean(
+      oldOrder &&
+      payload.toko !== undefined &&
+      String(oldOrder.toko || '').trim().toLowerCase() !== String(payload.toko || '').trim().toLowerCase()
+    );
+    const storeIdChanged = Boolean(
+      oldOrder &&
+      payload.toko_id !== undefined &&
+      payload.toko_id !== null &&
+      oldOrder.toko_id !== undefined &&
+      oldOrder.toko_id !== null &&
+      String(oldOrder.toko_id) !== String(payload.toko_id)
+    );
+    const isDateOrStoreChanged = dateActuallyChanged || storeNameChanged || storeIdChanged;
+
+    // 2. Jika tanggal atau toko BENAR-BENAR berubah, hitung ulang nomor invoice resmi (Aturan 9 & 10)
     let newInvoiceNumber = payload.invoice_number;
     if (targetNotaId && isDateOrStoreChanged) {
       const newTokoId = payload.toko_id !== undefined && payload.toko_id !== null ? payload.toko_id : (oldOrder?.toko_id || oldOrder?.toko || updates.toko);
@@ -760,6 +779,7 @@ export async function updateOrderInDb(id: string, updates: any) {
     }
 
     // 3. Propagasi perubahan tanggal, toko, toko_id, dan nomor invoice ke SEMUA item dalam nota_id yang sama
+    // HANYA jika tanggal atau toko benar-benar berubah!
     if (targetNotaId && isDateOrStoreChanged) {
       const batchPayload: Record<string, any> = {
         updated_at: new Date().toISOString(),
@@ -788,6 +808,390 @@ export async function updateOrderInDb(id: string, updates: any) {
     }
     throw err;
   }
+}
+
+/**
+ * Batch Edit seluruh item dalam 1 nota dalam 1 request HTTP tunggal:
+ * - Hapus item yang dihapus (deleteIds)
+ * - Update semua item eksisting secara paralel tanpa redundant propagasi / badai query
+ * - Insert item baru yang ditambahkan ke nota (creates)
+ */
+export async function batchEditOrdersInDb(params: {
+  updates?: any[];
+  creates?: any[];
+  deleteIds?: string[];
+  notaId?: string;
+}) {
+  const updatesList = Array.isArray(params.updates) ? params.updates : [];
+  const createsList = Array.isArray(params.creates) ? params.creates : [];
+  const deleteIds = Array.isArray(params.deleteIds) ? params.deleteIds.filter(Boolean) : [];
+
+  const parseBigIntOrNull = (val: any) => {
+    if (val === undefined || val === null || val === '') return null;
+    const n = Number(val);
+    return !isNaN(n) && Number.isInteger(n) ? n : null;
+  };
+
+  const buildSingleUpdatePayload = (u: any, resolvedInvoiceNumber?: string) => {
+    const p: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (u.dapur !== undefined || u.tujuanDapur !== undefined) {
+      p.dapur = u.dapur || u.tujuanDapur;
+    }
+    if (u.item !== undefined || u.namaBarang !== undefined) {
+      p.item = u.item || u.namaBarang;
+    }
+    if (u.tanggal !== undefined) p.tanggal = u.tanggal;
+    if (u.qty !== undefined) p.qty = Number(u.qty);
+    if (u.qty_beli !== undefined || u.qtyBeli !== undefined) {
+      p.qty_beli = Number(u.qty_beli !== undefined ? u.qty_beli : u.qtyBeli);
+    }
+    if (u.satuan !== undefined) p.satuan = u.satuan;
+    if (u.toko !== undefined) p.toko = u.toko;
+    if (u.pemasok !== undefined) p.pemasok = u.pemasok;
+    if (u.toko_id !== undefined || u.tokoId !== undefined) {
+      p.toko_id = parseBigIntOrNull(u.toko_id ?? u.tokoId);
+    }
+    if (u.pemasok_id !== undefined || u.pemasokId !== undefined) {
+      p.pemasok_id = parseBigIntOrNull(u.pemasok_id ?? u.pemasokId);
+    }
+    if (u.dapur_id !== undefined || u.dapurId !== undefined) {
+      p.dapur_id = parseBigIntOrNull(u.dapur_id ?? u.dapurId);
+    }
+
+    const rawDel = u.status_pengiriman || u.deliveryStatus;
+    let targetDel: 'DRIVER' | 'PEMASOK' | 'DONE' | null = null;
+    if (rawDel !== undefined) {
+      const upper = rawDel.toString().toUpperCase();
+      if (upper === 'DRIVER') targetDel = 'DRIVER';
+      else if (upper === 'DONE') targetDel = 'DONE';
+      else targetDel = 'PEMASOK';
+      p.status_pengiriman = targetDel === 'DONE' ? 'DONE' : 'PENDING';
+    }
+    if (u.status_pembayaran !== undefined || u.paymentStatus !== undefined) {
+      p.status_pembayaran = (u.status_pembayaran || u.paymentStatus).toString().toUpperCase();
+    }
+    if (u.status !== undefined) {
+      p.status = u.status;
+    } else if (p.status_pembayaran === 'PAID' && p.status_pengiriman === 'DONE') {
+      p.status = 'selesai';
+    }
+    if (u.harga_jual !== undefined || u.hargaJual !== undefined) {
+      p.harga_jual = Number(u.harga_jual !== undefined ? u.harga_jual : u.hargaJual);
+    }
+    if (u.harga_beli !== undefined || u.hargaBeli !== undefined) {
+      p.harga_beli = Number(u.harga_beli !== undefined ? u.harga_beli : u.hargaBeli);
+    }
+    if (u.cashback !== undefined) {
+      p.cashback = Math.max(0, Number(u.cashback) || 0);
+    }
+    if (u.retur !== undefined) {
+      p.retur = Math.max(0, Number(u.retur) || 0);
+    }
+    if (u.nota_id !== undefined || u.notaId !== undefined) {
+      p.nota_id = u.nota_id || u.notaId;
+    }
+    if (resolvedInvoiceNumber) {
+      p.invoice_number = resolvedInvoiceNumber;
+    } else if (u.invoice_number || u.invoiceNumber) {
+      p.invoice_number = u.invoice_number || u.invoiceNumber;
+    }
+
+    const baseCatatan = (u.catatan || '').toString().replace(/\[DELIVERY:(?:DRIVER|PEMASOK|DONE)\]\s*/gi, '').trim();
+    if (targetDel !== null) {
+      p.catatan = targetDel === 'DRIVER'
+        ? `[DELIVERY:DRIVER] ${baseCatatan}`.trim()
+        : (targetDel === 'PEMASOK' ? `[DELIVERY:PEMASOK] ${baseCatatan}`.trim() : baseCatatan);
+    } else if (u.catatan !== undefined) {
+      p.catatan = baseCatatan;
+    }
+    return p;
+  };
+
+  // Fallback lokal jika Supabase tidak dikonfigurasi
+  if (!isSupabaseConfigured()) {
+    let deletedCount = 0;
+    if (deleteIds.length > 0) {
+      const delRes = deleteLocalOrders(deleteIds);
+      deletedCount = delRes.deletedCount || deleteIds.length;
+    }
+    const updated: any[] = [];
+    for (const u of updatesList) {
+      if (!u.id) continue;
+      const res = updateLocalOrder(String(u.id), buildSingleUpdatePayload(u));
+      if (res) updated.push(res);
+    }
+    const created = createsList.length > 0 ? createLocalOrders(createsList) : [];
+    return { updated, created, deletedCount };
+  }
+
+  try {
+    const supabase = getSupabase();
+    // 1. Cek 1x saja apakah tanggal atau toko BENAR-BENAR berubah untuk seluruh nota ini
+    let resolvedInvoiceNumber: string | undefined;
+    let targetNotaId = params.notaId || updatesList[0]?.nota_id || updatesList[0]?.notaId || createsList[0]?.nota_id || createsList[0]?.notaId;
+    let dateOrStoreActuallyChanged = false;
+
+    if (updatesList.length > 0 && updatesList[0]?.id) {
+      const firstU = updatesList[0];
+      const { data: oldOrd } = await supabase
+        .from('pesanan')
+        .select('id,nota_id,tanggal,toko,toko_id,invoice_number')
+        .eq('id', String(firstU.id))
+        .maybeSingle();
+
+      if (oldOrd) {
+        if (!targetNotaId) targetNotaId = oldOrd.nota_id;
+        resolvedInvoiceNumber = oldOrd.invoice_number || undefined;
+
+        const oldDate = oldOrd.tanggal ? String(oldOrd.tanggal).split('T')[0] : '';
+        const newDate = firstU.tanggal ? String(firstU.tanggal).split('T')[0] : oldDate;
+        const dateChanged = Boolean(firstU.tanggal && oldDate !== newDate);
+
+        const newToko = firstU.toko !== undefined ? String(firstU.toko || '').trim() : String(oldOrd.toko || '').trim();
+        const storeChanged = String(oldOrd.toko || '').trim().toLowerCase() !== newToko.toLowerCase();
+
+        const newTokoId = parseBigIntOrNull(firstU.toko_id ?? firstU.tokoId);
+        const storeIdChanged = Boolean(
+          newTokoId !== null &&
+          oldOrd.toko_id !== null &&
+          oldOrd.toko_id !== undefined &&
+          String(oldOrd.toko_id) !== String(newTokoId)
+        );
+
+        dateOrStoreActuallyChanged = dateChanged || storeChanged || storeIdChanged;
+
+        if (dateOrStoreActuallyChanged && targetNotaId) {
+          const targetTokoForInv = newTokoId !== null ? newTokoId : (oldOrd.toko_id || newToko || oldOrd.toko);
+          try {
+            const invRes = await generateOrGetInvoiceNumber(targetNotaId, String(targetTokoForInv), newDate);
+            if (invRes?.nomor) {
+              resolvedInvoiceNumber = invRes.nomor;
+            }
+          } catch (invErr) {
+            console.warn('[batchEditOrdersInDb] Gagal regenerasi nomor invoice:', invErr);
+          }
+        }
+      }
+    }
+
+    // 2. Jalur Utama: PostgreSQL RPC Atomik (1 transaksi SQL all-or-nothing di Supabase)
+    try {
+      const rpcUpdates = updatesList
+        .filter((u) => Boolean(u.id))
+        .map((u) => ({
+          id: String(u.id),
+          ...buildSingleUpdatePayload(u, resolvedInvoiceNumber),
+        }));
+
+      const rpcCreates = createsList.map((c) => {
+        const built = buildSingleUpdatePayload(c, resolvedInvoiceNumber);
+        return {
+          id: c.id ? String(c.id) : undefined,
+          ...built,
+          nota_id: built.nota_id || targetNotaId || null,
+          invoice_number: built.invoice_number || resolvedInvoiceNumber || null,
+        };
+      });
+
+      const { data: rpcData, error: rpcError } = await supabase.rpc('batch_edit_pesanan_atomic', {
+        p_delete_ids: deleteIds.map(String),
+        p_updates: rpcUpdates,
+        p_creates: rpcCreates,
+      });
+
+      if (!rpcError && rpcData) {
+        const rpcUpdated = Array.isArray((rpcData as any).updated)
+          ? (rpcData as any).updated.map(mapOrderDeliveryServer)
+          : [];
+        const rpcCreated = Array.isArray((rpcData as any).created)
+          ? (rpcData as any).created.map(mapOrderDeliveryServer)
+          : [];
+        const rpcDeletedCount = Number((rpcData as any).deletedCount) || 0;
+
+        if (dateOrStoreActuallyChanged && targetNotaId && resolvedInvoiceNumber) {
+          const firstU = updatesList[0];
+          await supabase
+            .from('transaksi')
+            .update({
+              invoice_number: resolvedInvoiceNumber,
+              ...(firstU?.tanggal ? { tanggal: firstU.tanggal } : {}),
+              ...(firstU?.toko ? { toko: firstU.toko } : {}),
+            })
+            .ilike('barang', `%${targetNotaId}%`);
+        }
+
+        return {
+          updated: rpcUpdated,
+          created: rpcCreated,
+          deletedCount: rpcDeletedCount,
+          invoiceNumber: resolvedInvoiceNumber,
+          atomic: true,
+        };
+      }
+
+      // Jika RPC belum dipasang di Supabase (42883 / PGRST202), fallback mulus ke jalur paralel
+      const isMissingRpc =
+        rpcError?.code === '42883' ||
+        rpcError?.code === 'PGRST202' ||
+        String(rpcError?.message || '').toLowerCase().includes('batch_edit_pesanan_atomic');
+
+      if (rpcError && !isMissingRpc) {
+        console.warn('[batchEditOrdersInDb] RPC gagal, fallback ke jalur paralel:', rpcError.message);
+      }
+    } catch (rpcException: any) {
+      console.warn('[batchEditOrdersInDb] RPC exception, fallback ke jalur paralel:', rpcException?.message);
+    }
+
+    // 3. Fallback Jalur Paralel (tetap aman jika migrasi SQL RPC belum dijalankan)
+    let deletedCount = 0;
+    if (deleteIds.length > 0) {
+      const delRes = await deleteOrdersFromDb(deleteIds);
+      deletedCount = delRes.deletedCount || deleteIds.length;
+    }
+
+    const updated: any[] = [];
+    const CONCURRENCY = 5;
+    for (let i = 0; i < updatesList.length; i += CONCURRENCY) {
+      const chunk = updatesList.slice(i, i + CONCURRENCY);
+      const chunkResults = await Promise.all(
+        chunk.map(async (u) => {
+          if (!u.id) return null;
+          const rowPayload = buildSingleUpdatePayload(u, resolvedInvoiceNumber);
+          let { data, error } = await supabase
+            .from('pesanan')
+            .update(rowPayload)
+            .eq('id', String(u.id))
+            .select(ORDER_COLUMNS);
+
+          if (error && (error.code === '42703' || error.message?.includes('does not exist') || error.message?.includes('nota_id') || error.message?.includes('qty_beli') || error.code === 'PGRST204')) {
+            const { nota_id, qty_beli, ...cleaned } = rowPayload;
+            const retryRes = await supabase
+              .from('pesanan')
+              .update(cleaned)
+              .eq('id', String(u.id))
+              .select(ORDER_COLUMNS_LEGACY);
+            data = retryRes.data as any;
+            error = retryRes.error;
+          }
+
+          if (error) throw error;
+          return data?.[0] ? mapOrderDeliveryServer(data[0]) : null;
+        })
+      );
+      chunkResults.forEach((r) => {
+        if (r) updated.push(r);
+      });
+    }
+
+    // 4. Insert item baru yang ditambahkan saat edit nota
+    let created: any[] = [];
+    if (createsList.length > 0) {
+      const enrichedCreates = createsList.map((c) => ({
+        ...c,
+        nota_id: c.nota_id || c.notaId || targetNotaId,
+        notaId: c.notaId || c.nota_id || targetNotaId,
+        ...(resolvedInvoiceNumber ? { invoice_number: resolvedInvoiceNumber, invoiceNumber: resolvedInvoiceNumber } : {}),
+      }));
+      created = await createOrdersInDb(enrichedCreates);
+    }
+
+    // 5. Jika tanggal/toko berubah & ada nomor invoice baru, sinkronkan tabel transaksi 1x
+    if (dateOrStoreActuallyChanged && targetNotaId && resolvedInvoiceNumber) {
+      const firstU = updatesList[0];
+      await supabase
+        .from('transaksi')
+        .update({
+          invoice_number: resolvedInvoiceNumber,
+          ...(firstU?.tanggal ? { tanggal: firstU.tanggal } : {}),
+          ...(firstU?.toko ? { toko: firstU.toko } : {}),
+        })
+        .ilike('barang', `%${targetNotaId}%`);
+    }
+
+    return {
+      updated,
+      created,
+      deletedCount,
+      invoiceNumber: resolvedInvoiceNumber,
+      atomic: false,
+    };
+  } catch (err: any) {
+    if (isTableMissingError(err)) {
+      let deletedCount = 0;
+      if (deleteIds.length > 0) {
+        deletedCount = deleteLocalOrders(deleteIds).deletedCount || deleteIds.length;
+      }
+      const updated = updatesList
+        .filter((u) => u.id)
+        .map((u) => updateLocalOrder(String(u.id), buildSingleUpdatePayload(u)))
+        .filter(Boolean);
+      const created = createsList.length > 0 ? createLocalOrders(createsList) : [];
+      return { updated, created, deletedCount, atomic: false };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Ambil histori perubahan cashback / harga / qty / hapus dari tabel public.pesanan_audit_log
+ */
+export async function getPesananAuditLogsFromDb(options?: { limit?: number; pesananId?: string; notaId?: string }) {
+  const limit = Math.min(200, Math.max(1, Number(options?.limit) || 50));
+  if (!isSupabaseConfigured()) {
+    return { logs: [], tableMissing: false };
+  }
+
+  const supabase = getSupabase();
+  let query = supabase
+    .from('pesanan_audit_log')
+    .select(
+      'id,pesanan_id,nota_id,invoice_number,item,dapur,toko,tanggal,action,old_cashback,new_cashback,old_harga_jual,new_harga_jual,old_harga_beli,new_harga_beli,old_qty,new_qty,old_retur,new_retur,old_status_pembayaran,new_status_pembayaran,changed_at'
+    )
+    .order('changed_at', { ascending: false })
+    .limit(limit);
+
+  if (options?.pesananId) {
+    query = query.eq('pesanan_id', String(options.pesananId));
+  }
+  if (options?.notaId) {
+    query = query.eq('nota_id', String(options.notaId));
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205' || String(error.message || '').includes('pesanan_audit_log')) {
+      return {
+        logs: [],
+        tableMissing: true,
+        message: 'Tabel pesanan_audit_log belum dipasang di Supabase. Jalankan file migrasi SQL 20261119_atomic_batch_edit_and_audit_log.sql di SQL Editor.',
+      };
+    }
+    throw error;
+  }
+
+  return { logs: data || [], tableMissing: false };
+}
+
+/**
+ * Pulihkan (recovery) nilai lama cashback/harga/qty atau item terhapus dari 1 baris pesanan_audit_log
+ */
+export async function restorePesananFromAuditInDb(auditId: number) {
+  if (!isSupabaseConfigured()) {
+    throw new Error('Supabase belum dikonfigurasi.');
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase.rpc('restore_pesanan_from_audit', {
+    p_audit_id: Number(auditId),
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Gagal memulihkan data dari audit log.');
+  }
+
+  return data ? mapOrderDeliveryServer(data) : null;
 }
 
 export async function updateBatchOrdersInDb(ids: string[], updates: any) {

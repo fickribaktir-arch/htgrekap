@@ -8,6 +8,9 @@ import {
   getOrdersFromDb,
   createOrdersInDb,
   updateOrderInDb,
+  batchEditOrdersInDb,
+  getPesananAuditLogsFromDb,
+  restorePesananFromAuditInDb,
   updateBatchOrdersInDb,
   deleteOrdersFromDb,
   getTransactionsFromDb,
@@ -247,6 +250,13 @@ async function startServer() {
   const handleGetOrders = async (req: express.Request, res: express.Response) => {
     try {
       const action = req.query.action;
+      if (action === 'audit_log') {
+        const limit = req.query.limit ? Number(req.query.limit) : 50;
+        const pesananId = req.query.pesananId as string | undefined;
+        const notaId = req.query.notaId as string | undefined;
+        const auditRes = await getPesananAuditLogsFromDb({ limit, pesananId, notaId });
+        return res.json({ success: true, ...auditRes });
+      }
       if (action === 'period_summary' || action === 'summary') {
         const period = (req.query.period as string) || 'mingguan';
         const date = (req.query.date as string) || new Date().toISOString().split('T')[0];
@@ -292,6 +302,31 @@ async function startServer() {
   const handlePostOrders = async (req: express.Request, res: express.Response) => {
     try {
       const action = req.query.action || req.body.action;
+      if (action === 'restore_audit') {
+        const auditId = Number(req.body.auditId || req.query.auditId);
+        if (!auditId || isNaN(auditId)) {
+          return res.status(400).json({ success: false, error: 'auditId wajib disertakan.' });
+        }
+        const restored = await restorePesananFromAuditInDb(auditId);
+        return res.json({
+          success: true,
+          data: restored,
+          message: 'Data pesanan berhasil dipulihkan dari audit log',
+        });
+      }
+      if (action === 'batch_edit') {
+        const result = await batchEditOrdersInDb({
+          updates: req.body.updates || [],
+          creates: req.body.creates || [],
+          deleteIds: req.body.deleteIds || [],
+          notaId: req.body.notaId || req.body.nota_id,
+        });
+        return res.json({
+          success: true,
+          data: result,
+          message: 'Seluruh perubahan pesanan berhasil disimpan di server',
+        });
+      }
       if (action === 'batch_status' || Array.isArray(req.body.ids)) {
         const { ids, paymentStatus, deliveryStatus, status_pembayaran, status_pengiriman, status } = req.body;
         if (!ids || !Array.isArray(ids) || ids.length === 0) {
@@ -336,6 +371,19 @@ async function startServer() {
   const handleUpdateOrder = async (req: express.Request, res: express.Response) => {
     try {
       const action = req.query.action || req.body.action;
+      if (action === 'batch_edit') {
+        const result = await batchEditOrdersInDb({
+          updates: req.body.updates || [],
+          creates: req.body.creates || [],
+          deleteIds: req.body.deleteIds || [],
+          notaId: req.body.notaId || req.body.nota_id,
+        });
+        return res.json({
+          success: true,
+          data: result,
+          message: 'Seluruh perubahan pesanan berhasil disimpan di server',
+        });
+      }
       if (action === 'batch_status' || (Array.isArray(req.body.ids) && req.body.ids.length > 0)) {
         const { ids, paymentStatus, deliveryStatus, status_pembayaran, status_pengiriman, status } = req.body;
         const updated = await updateBatchOrdersInDb(ids, {
