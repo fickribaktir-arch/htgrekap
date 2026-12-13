@@ -37,10 +37,18 @@ import { fetchAllRowsInBatches } from './paginatedFetch.js';
 
 let supabaseClient: SupabaseClient | null = null;
 
+export function normalizeSupabaseUrl(rawUrl?: string): string {
+  return (rawUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/rest\/v1$/i, '')
+    .replace(/\/+$/, '');
+}
+
 export function getSupabase(): SupabaseClient {
   if (!supabaseClient) {
     // Backend (server-side & /api/*) HARUS gunakan SUPABASE_URL (tanpa prefix VITE_)
-    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+    const supabaseUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
     // Backend gunakan SUPABASE_SERVICE_ROLE_KEY (akses penuh server-side)
     const serviceRoleKey = (
       process.env.SUPABASE_SERVICE_ROLE_KEY || 
@@ -64,7 +72,7 @@ export function getSupabase(): SupabaseClient {
 }
 
 export function isSupabaseConfigured(): boolean {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
   return Boolean(url && key);
 }
@@ -182,7 +190,7 @@ export async function checkSupabaseStatus() {
       success: hasTables,
       configured: true,
       tablesReady: hasTables,
-      url: (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL)?.replace(/^(https?:\/\/[^\/]+).*$/, '$1'),
+      url: normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL).replace(/^(https?:\/\/[^\/]+).*$/, '$1'),
       counts: {
         pesanan: pesananRes.count || 0,
         transaksi: transaksiRes.count || 0,

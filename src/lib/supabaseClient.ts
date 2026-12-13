@@ -35,6 +35,7 @@ export async function getClientSupabase(): Promise<SupabaseClient | null> {
       }
 
       if (url && anonKey) {
+        url = url.trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '').replace(/\/+$/, '');
         clientInstance = createClient(url, anonKey, {
           auth: { persistSession: false },
           realtime: {
@@ -55,14 +56,29 @@ export async function getClientSupabase(): Promise<SupabaseClient | null> {
 }
 
 /**
- * Langganan perubahan tabel aktif (Hemat Egress: HANYA subscribe tabel yang sedang dilihat)
- * Kembalikan fungsi unsubscribe
+ * Langganan perubahan tabel aktif.
+ * Nonaktif secara default (0 Realtime WebSocket & 0 message quota) agar aman di Supabase Free Plan.
+ * Sinkronisasi tetap berjalan otomatis saat buka app, kembali ke tab, reconnect, dan setelah simpan.
+ * Aktifkan hanya jika env VITE_ENABLE_SUPABASE_REALTIME=true diset secara eksplisit.
  */
 export async function subscribeToTableChanges(
   tableName: 'pesanan' | 'transaksi' | 'notes' | 'pengeluaran_operasional',
   onChange: (payload: any) => void
 ): Promise<() => void> {
   try {
+    let realtimeEnabled = false;
+    try {
+      if (typeof import.meta !== 'undefined' && import.meta && import.meta.env) {
+        realtimeEnabled = String(import.meta.env.VITE_ENABLE_SUPABASE_REALTIME || '').toLowerCase() === 'true';
+      }
+    } catch {
+      realtimeEnabled = false;
+    }
+
+    if (!realtimeEnabled) {
+      return () => {};
+    }
+
     const supabase = await getClientSupabase();
     if (!supabase) return () => {};
 

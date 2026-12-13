@@ -730,8 +730,8 @@
       "seq": 1,
       "toko_id": "toko-htg",
       "nomor": "HTG/1/I/2027",
-      "dibuat_pada": "2026-11-20T07:13:15.880Z",
-      "diubah_pada": "2026-11-20T07:13:15.880Z"
+      "dibuat_pada": "2026-12-13T16:53:57.785Z",
+      "diubah_pada": "2026-12-13T16:53:57.785Z"
     },
     {
       "nota_id": "nota-B",
@@ -739,8 +739,8 @@
       "seq": 2,
       "toko_id": "toko-htg",
       "nomor": "HTG/2/X/2026",
-      "dibuat_pada": "2026-11-20T07:13:15.880Z",
-      "diubah_pada": "2026-11-20T07:13:15.880Z"
+      "dibuat_pada": "2026-12-13T16:53:57.785Z",
+      "diubah_pada": "2026-12-13T16:53:57.785Z"
     },
     {
       "nota_id": "nota-C",
@@ -748,14 +748,14 @@
       "seq": 3,
       "toko_id": "toko-htg",
       "nomor": "HTG/3/X/2026",
-      "dibuat_pada": "2026-11-20T07:13:15.880Z",
-      "diubah_pada": "2026-11-20T07:13:15.880Z"
+      "dibuat_pada": "2026-12-13T16:53:57.786Z",
+      "diubah_pada": "2026-12-13T16:53:57.786Z"
     }
   ],
   "invoice_number_log": [
     {
-      "id": "log-1795158795880-db9jp",
-      "waktu": "2026-11-20T07:13:15.880Z",
+      "id": "log-1797180837785-t8bm0",
+      "waktu": "2026-12-13T16:53:57.785Z",
       "user_info": "system",
       "nota_id": "nota-A",
       "nomor_lama": "HTG/1/X/2026",
